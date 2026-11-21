@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HoloPocket – Échanges équitables
 // @namespace    kevin.holopocket
-// @version      3.32
+// @version      3.33
 // @description  Échanges équitables : doublons contre doublons de même rareté et même version, raretés hautes d'abord (complétés par des paires de valeur équivalente quand il y en a peu), avec complément en pièces demandé à l'autre joueur si ta carte vaut plus (jamais l'inverse). Joueur prioritaire optionnel (don de toutes tes cartes qu'il n'a pas, et des pièces du compte une fois par heure, même en un seul exemplaire, sauf cartes en vente). Pour tous les autres échanges : jamais le dernier exemplaire d'une carte, jamais une carte en vente. Mode automatique possible.
 // @match        https://holopocket.fr/*
 // @grant        none
@@ -288,6 +288,14 @@
         if (info && info.n >= 1) { why = `${o.c.name || o.c.id} déjà possédée`; break; }
         if (wanted.has(o.k)) { why = `${o.c.name || o.c.id} déjà demandée dans une autre proposition`; break; }
       }
+      // Échange contre des pièces dont le montant ne correspond plus à la valeur des cartes (valeurs du site : prix habituel, sinon cote)
+      if (!why) {
+        const worth = (list) => (list || []).reduce((sum, x) => { const c = x.card || x; return sum + (val({ ...c, reverse: !!(x.reverse ?? c.reverse) }) || 0); }, 0);
+        const slack = (v) => Math.max(2, v * 0.1);
+        const asked = Number(t.requestedCoins) || 0, paid = Number(t.offeredCoins) || 0;
+        if (asked > 0 && !(t.requested || []).length) { const v = worth(t.offered); if (v > 0 && asked > v + slack(v)) why = `${asked} pièces demandées pour ${Math.round(v)} de cartes`; }
+        else if (paid > 0 && !(t.offered || []).length) { const v = worth(t.requested); if (v > 0 && paid > v + slack(v)) why = `${paid} pièces proposées pour ${Math.round(v)} de cartes`; }
+      }
       if (why) invalid.push({ t, why });
       else { commit(t); for (const x of t.requested || []) { const o = kOf(x); if (o) wanted.add(o.k); } }
     }
@@ -358,8 +366,10 @@
     try {
       const m = await api('GET', `/cards/${encodeURIComponent(c.id)}/market`);
       const x = (m.versions || []).find((y) => !!y.reverse === !!c.reverse);
-      const st = (x && x.stats) || {}, avg = (st.sample || {}).average;
-      v = [st.value, avg].find((n) => typeof n === 'number' && n > 0) || 0;
+      // Même règle que l'écran d'échange du site : le prix habituel au marché (stats.value), sinon la cote de la carte (estimate).
+      // Jamais la moyenne de quelques ventes isolées : elle gonflait le prix des cartes peu vendues.
+      const st = (x && x.stats) || {};
+      v = [st.value, x && x.estimate].find((n) => typeof n === 'number' && n > 0) || 0;
     } catch {}
     valueCache.set(k, { at: Date.now(), v });
     await sleep(CONFIG.DELAY / 2);
@@ -700,7 +710,7 @@
           for (const a of c.ask) { // raretés hautes d'abord (ordre du scan)
             if (buys.length >= CONFIG.BUY_MAX_CARDS) break;
             if (wantedTaken.has(key(a))) continue;
-            const price = Math.ceil(await marketValue(a)); // valeur lue sur la fiche de la carte, pas celle de la liste
+            const price = Math.round(await marketValue(a)); // valeur lue sur la fiche de la carte, comme la compte le site
             if (!(price > 0) || pay + price > Math.min(budget, CONFIG.BUY_MAX_PER_TRADE)) continue;
             buys.push({ ask: a, askId: a.userCardIds[0], price }); pay += price;
           }
